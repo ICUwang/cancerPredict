@@ -25,16 +25,12 @@ import shap
 import matplotlib.pyplot as plt
 
 # ==============================
-# 路径与数据
-# ==============================
 os.chdir('D:\\LiuWork\\L1lungFailure\\S2occur')
 trainData = pd.read_csv("train_top.csv", index_col=0)
 testData  = pd.read_csv("test_top.csv",  index_col=0)
 
 target_col = "group"
 
-# ==============================
-# 特征/标签（明确 normal=0, rfpe=1）
 # ==============================
 X_train = trainData.drop(columns=[target_col])
 y_train = trainData[target_col].map({"normal": 0, "rfpe": 1}).astype(int)
@@ -44,8 +40,6 @@ y_test  = testData[target_col].map({"normal": 0, "rfpe": 1}).astype(int)
 
 feature_names = X_train.columns
 
-# ==============================
-# 模型 & 网格（5折CV）
 # ==============================
 cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
@@ -126,8 +120,6 @@ param_grids = {
 }
 
 # ==============================
-# 训练与评估 + 保存最佳模型
-# ==============================
 all_metrics = []
 pred_df = testData.copy()
 best_models = {}
@@ -149,11 +141,9 @@ for name, pipe in models.items():
     best_model = grid.best_estimator_
     best_models[name] = best_model
 
-    # 测试集预测
     y_pred = best_model.predict(X_test)
     y_score = best_model.predict_proba(X_test)[:, 1]
 
-    # 指标（含 Balanced Accuracy）
     acc   = accuracy_score(y_test, y_pred)
     bacc  = balanced_accuracy_score(y_test, y_pred)
     prec  = precision_score(y_test, y_pred, zero_division=0)
@@ -174,62 +164,50 @@ for name, pipe in models.items():
     pred_df[f"pred_{name}"] = y_pred
 
 metrics_df = pd.DataFrame(all_metrics).sort_values(by="f1", ascending=False)
-print("\n===== 测试集指标汇总 =====")
+print("\n===== Metrics summary =====")
 print(metrics_df)
 metrics_df.to_csv("metrics.csv", index=False, encoding="utf-8-sig")
 
-# ==============================
-# 变量重要性（仅 RandomForest；无条件计算）
 # ==============================
 rf_pipe = best_models["RandomForest"]
 rf_scaler = rf_pipe.named_steps["scaler"]
 rf_clf = rf_pipe.named_steps["clf"]
 
-# 原生 Gini 重要性
 imp = pd.Series(rf_clf.feature_importances_, index=feature_names, name="importance")
 df_imp = imp.sort_values(ascending=False).reset_index().rename(columns={"index": "feature"})
 df_imp["model"] = "RandomForest"
 df_imp.to_csv("feature_importance_all_models.csv", index=False, encoding="utf-8-sig")
-print("\n===== RandomForest Top20 重要特征（Gini）=====")
+print("\n===== RandomForest Top20 Features (Gini)=====")
 print(df_imp.head(20))
 
-# ===== NEW: SHAP 解释性分析（TreeSHAP，仅 RF） =====
-# 使用与训练一致的输入空间：对 X_test 做相同的标准化变换
+# ===== NEW: SHAP analysis (TreeSHAP, RF only) =====
 X_test_scaled = rf_scaler.transform(X_test)
 
-# 计算 SHAP 值（对二分类取正类索引 1）
 explainer = shap.TreeExplainer(rf_clf)
 shap_values = explainer.shap_values(X_test_scaled)
 
-# 兼容不同 shap 版本：二分类时有时返回 list，有时返回 ndarray
 if isinstance(shap_values, list):
-    shap_pos = shap_values[1]  # 正类
+    shap_pos = shap_values[1]
 else:
-    # 若返回 ndarray，假设最后一列为正类贡献（某些版本返回 shape=(n_samples, n_features) 即直接是正类）
     shap_pos = shap_values
 
-# 将特征名附着到矩阵，方便 downstream 处理
 shap_df = pd.DataFrame(shap_pos, columns=feature_names, index=X_test.index)
 
-# 导出 |SHAP| 的均值（全球重要性）
 mean_abs_shap = shap_df.abs().mean().sort_values(ascending=False)
 mean_abs_shap.to_csv("shap_mean_abs.csv", header=["mean_abs_shap"], encoding="utf-8-sig")
 
-# --- 绘图：beeswarm summary ---
 plt.figure()
 shap.summary_plot(shap_pos, X_test_scaled, feature_names=feature_names, show=False)
 plt.tight_layout()
 plt.savefig("shap_summary_beeswarm.pdf", format="pdf", bbox_inches="tight")
 plt.close()
 
-# --- 绘图：bar summary ---
 plt.figure()
 shap.summary_plot(shap_pos, X_test_scaled, feature_names=feature_names, plot_type="bar", show=False)
 plt.tight_layout()
 plt.savefig("shap_summary_bar.pdf", format="pdf", bbox_inches="tight")
 plt.close()
 
-# --- 绘图：dependence plot（针对 RF Gini 的第一重要特征）---
 top_feature = df_imp.loc[0, "feature"]
 plt.figure()
 shap.dependence_plot(top_feature, shap_pos, X_test_scaled, feature_names=feature_names, show=False)
@@ -243,20 +221,12 @@ print(" - shap_summary_bar.pdf")
 print(f" - shap_dependence_{top_feature}.pdf")
 print(" - shap_mean_abs.csv")
 
-
-# ==============================
-# 保存最佳 RandomForest 模型
 # ==============================
 import joblib
 rf_pipe = best_models["RandomForest"]
-# 保存为 pkl 文件
 joblib.dump(rf_pipe, "random_forest_model.pkl")
-print("RandomForest 模型已保存为 random_forest_model.pkl")
+print("RandomForest model saved as random_forest_model.pkl")
 
-
-
-# ==============================
-# 保存精简版 requirements.txt（无 shap）
 # ==============================
 import importlib.metadata
 
@@ -280,4 +250,4 @@ for pkg in core_pkgs:
 with open("requirements.txt", "w", encoding="utf-8") as f:
     f.write("\n".join(lines))
 
-print("精简版 requirements.txt 已保存，可以直接推送到 GitHub 部署。")
+print("requirements.txt saved.")
